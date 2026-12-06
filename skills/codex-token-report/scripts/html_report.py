@@ -3,6 +3,8 @@ from datetime import datetime
 from html import escape
 from pathlib import Path
 
+from tool_events import aggregate
+
 
 def pct(num, den):
     return f"{num / den:.2%}" if den else "—"
@@ -12,7 +14,49 @@ def stamp(value):
     return datetime.fromisoformat(value).strftime("%m/%d %H:%M:%S")
 
 
-def turn_view(turn, index, total, peak, labels):
+def tool_key(t):
+    return t["category"], t["server"], t["name"]
+
+
+def overview(tools, keys):
+    if not tools:
+        return '<p>这段日志没有可识别的工具完成记录。</p>'
+    groups = []
+    for category in ("MCP", "内置工具", "Agent 协作"):
+        buttons = []
+        for t in tools:
+            if t["category"] != category:
+                continue
+            server = f'<small>{escape(t["server"])}</small>' if t["server"] else ""
+            buttons.append(f"""<button class="filter" aria-pressed="false" data-key="{keys[tool_key(t)]}">
+                {server}{escape(t['name'])} <b>× {t['count']}</b></button>""")
+        if buttons:
+            groups.append(f'<div class="group"><b>{category}</b><div>{"".join(buttons)}</div></div>')
+    return f"""<div class="overview"><div class="line tools"><span>工具使用记录</span>
+    <button id="clear" hidden>清除筛选</button></div>{''.join(groups)}
+    <small id="note" aria-live="polite">选择工具可查看相关轮次。Token 按整轮统计，工具耗时可重叠。</small></div>"""
+
+
+def timeline(tools, keys):
+    if not tools:
+        return '<small>本轮没有可识别的工具完成记录。</small>'
+    states = {"completed": "完成", "failed": "失败", "cancelled": "取消", "declined": "拒绝"}
+    rows = []
+    for t in tools:
+        ms = t["duration_ms"]
+        elapsed = "—" if ms is None else (f"{ms} ms" if ms < 1000 else f"{ms/1000:.2f} s")
+        status = states.get(t["status"], "—")
+        name = escape(t["name"])
+        if t["server"]:
+            name = escape(t["server"]) + " / " + name
+        rows.append(f"""<tr data-tool="{keys[tool_key(t)]}"><td>{stamp(t['timestamp'])}</td>
+        <td>{t['category']}</td><td>{name}</td><td>{status}</td><td>{elapsed}</td></tr>""")
+    return f"""<h3>工具记录</h3><div class="scroll"><table class="events"><thead>
+    <tr><th>记录时间</th><th>类别</th><th>工具 / 操作</th><th>状态</th><th>耗时</th></tr></thead>
+    <tbody>{''.join(rows)}</tbody></table></div>"""
+
+
+def turn_view(turn, index, total, peak, labels, keys):
     tid = turn["turn_id"]
     u = turn["usage"]
     amount = u["total_tokens"]
@@ -23,14 +67,20 @@ def turn_view(turn, index, total, peak, labels):
         rows.append(f"""<tr><td>{i}</td><td>{stamp(call['timestamp'])}</td>
             <td>{cached:,}</td><td>{inputs-cached:,}</td><td>{call['output_tokens']:,}</td>
             <td>{call['reasoning_output_tokens']:,}</td><td>{call['total_tokens']:,}</td></tr>""")
-    return f"""<details>
+    tools = turn["tools"]
+    kinds = aggregate(tools)
+    tags = " ".join(str(keys[tool_key(t)]) for t in kinds)
+    names = " · ".join(escape(t["name"]) + f' ×{t["count"]}' for t in kinds)
+    return f"""<details data-keys="{tags}">
     <summary><span class="name"><i>{index:02}</i><span>{label}
-    <small>{stamp(turn['started_at'])} · {len(rows)} 次调用</small></span></span>
+    <small>{stamp(turn['started_at'])} · 模型 {len(rows)} 次</small></span></span>
     <span class="track"><b style="width:{amount/max(peak,1):.4%}"></b></span>
-    <strong>{amount:,}</strong><span class="share">{pct(amount,total)}</span></summary>
+    <strong>{amount:,}</strong><span class="share">{pct(amount,total)}</span>
+    <small class="tags">{names}</small></summary>
     <div class="inside"><code>TurnId {escape(tid)}</code>
     <p>输入 {u['input_tokens']:,}　缓存命中率 {pct(u['cached_input_tokens'],u['input_tokens'])}　输出 {u['output_tokens']:,}</p>
-    <div class="scroll"><table><thead><tr><th>序号</th><th>记录时间</th><th>缓存输入</th>
+    {timeline(tools, keys)}
+    <h3>模型用量</h3><div class="scroll"><table><thead><tr><th>序号</th><th>记录时间</th><th>缓存输入</th>
     <th>未缓存输入</th><th>输出</th><th>其中推理</th><th>总量</th></tr></thead>
     <tbody>{''.join(rows)}</tbody></table></div></div></details>"""
 
@@ -40,6 +90,7 @@ def render(report, labels):
     u = report["usage"]
     total = u["total_tokens"]
     threads = report["threads"]
+    keys = {tool_key(t): i for i, t in enumerate(report["tools"])}
     turns = [turn for thread in threads for turn in thread["turns"]]
     peak = max(t["usage"]["total_tokens"] for t in turns)
     calls = sum(len(t["calls"]) for t in turns)
@@ -50,7 +101,7 @@ def render(report, labels):
         root = tid == report["session_id"]
         name = "主线程" if root else f"子线程 {j if threads[0]['thread_id']==report['session_id'] else j+1}"
         amount = thread["usage"]["total_tokens"]
-        entries = "".join(turn_view(t, i, total, peak, labels)
+        entries = "".join(turn_view(t, i, total, peak, labels, keys)
                           for i, t in enumerate(thread["turns"], 1))
         parent = thread["parent_id"]
         parent_text = f"　父线程 {escape(parent)}" if parent else ""
@@ -81,25 +132,45 @@ def render(report, labels):
     <button id="print">打印 / PDF</button></header>
     <code>SessionId {escape(report['session_id'])}</code>
     <div class="hero"><div><div class="hint">累计 Token</div><div class="total">{total:,}</div>
-    <div class="meta">{len(threads)} 个线程　{len(turns)} 轮　{calls} 次调用</div></div>
+    <div class="meta">{len(threads)} 个线程　{len(turns)} 轮　模型 {calls} 次</div></div>
     <div class="ring"><svg viewBox="0 0 160 160" aria-hidden="true">
     <g transform="rotate(-90 80 80)" fill="none" stroke-width="21">{''.join(rings)}</g>
     <ellipse cx="80" cy="80" rx="74" ry="73" transform="rotate(-23 80 80)" fill="none" stroke="#263f3c" stroke-width="1.6"/>
     <path d="M31 24 Q75 -14 131 26 M11 104 Q24 147 69 153" fill="none" stroke="#263f3c"/></svg>
     <div><strong>{rate}</strong><small>输入命中率</small></div></div><div><small>用量构成　占总量比例</small><ul>{legend}</ul></div></div>
+    {overview(report["tools"], keys)}
     <div class="line tools"><span>按轮次查看用量</span><button id="toggle">全部展开</button></div>
     {''.join(sections)}
     <footer>统计截止于 {cutoff.isoformat(sep=' ',timespec='seconds')}（不含）。时间按导出设备时区显示。<br>
     缓存命中率按缓存输入占全部输入计算。各轮占比以全会话总量为分母。输出已包含推理用量。<br>
-    每条累计用量增长记录计作一次调用。数据来自本机 Codex 日志。</footer></main>
+    每条累计用量增长记录计作一次模型调用。工具只统计本地日志中可识别的结构化事件，缺失字段显示为横线。</footer></main>
     <script>
     const items = [...document.querySelectorAll('details')];
     const toggle = document.getElementById('toggle');
-    const expanded = () => items.every(item => item.open);
+    const expanded = () => items.every(item => item.hidden || item.open);
+    const refresh = () => toggle.textContent = expanded() ? '全部收起' : '全部展开';
     toggle.onclick = () => {{
       const open = !expanded();
-      items.forEach(item => item.open = open);
+      items.forEach(item => {{ if (!item.hidden) item.open = open; }});
     }};
-    items.forEach(item => item.ontoggle = () => toggle.textContent = expanded() ? '全部收起' : '全部展开');
+    items.forEach(item => item.ontoggle = refresh);
+    const filters = [...document.querySelectorAll('.filter')];
+    const clear = document.getElementById('clear');
+    const note = document.getElementById('note');
+    const hint = note?.textContent;
+    function filter(key) {{
+      filters.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.key === key)));
+      items.forEach(item => {{
+        item.hidden = !!key && !item.dataset.keys.split(' ').includes(key);
+        item.open = !!key && !item.hidden;
+      }});
+      document.querySelectorAll('section').forEach(s => s.hidden = !s.querySelector('details:not([hidden])'));
+      document.querySelectorAll('[data-tool]').forEach(row => row.classList.toggle('match', row.dataset.tool === key));
+      clear.hidden = !key;
+      note.textContent = key ? '已展开相关轮次，匹配记录已标黄。汇总和占比仍按完整会话计算。' : hint;
+      refresh();
+    }}
+    filters.forEach(b => b.onclick = () => filter(b.getAttribute('aria-pressed') === 'true' ? null : b.dataset.key));
+    if (clear) clear.onclick = () => filter(null);
     document.getElementById('print').onclick = () => window.print();
     </script></html>"""

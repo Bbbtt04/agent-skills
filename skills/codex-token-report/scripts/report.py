@@ -6,6 +6,8 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+from tool_events import aggregate, tool_event
+
 FIELDS = ("input_tokens", "cached_input_tokens", "output_tokens",
           "reasoning_output_tokens", "total_tokens")
 
@@ -85,16 +87,35 @@ def totals(items):
 
 def read_thread(tid, parent, path, cutoff):
     turns = []
+    by_id = {}
+    seen_tools = set()
     previous = dict.fromkeys(FIELDS, 0)
     turn = None
     for stamp, event in events(path):
-        if stamp >= cutoff:
+        if stamp >= cutoff or event.get("thread_id") not in (None, tid):
             continue
         kind = event.get("type")
+        tool = tool_event(event, stamp)
+        if tool:
+            key = event.get("item", {}).get("id") or event.get("call_id")
+            if key and key in seen_tools:
+                continue
+            if key:
+                seen_tools.add(key)
+            target = by_id.get(event.get("turn_id")) or turn
+            if target is None:
+                target = dict(turn_id=event.get("turn_id") or f"{tid}-{len(turns)+1}",
+                              started_at=stamp.isoformat(), ended_at=None, calls=[], tools=[])
+                turns.append(target)
+                by_id[target["turn_id"]] = target
+                turn = target
+            target["tools"].append(tool)
+            continue
         if kind == "task_started" or (turn is None and kind == "token_count"):
             turn = dict(turn_id=event.get("turn_id") or f"{tid}-{len(turns)+1}",
-                        started_at=stamp.isoformat(), ended_at=None, calls=[])
+                        started_at=stamp.isoformat(), ended_at=None, calls=[], tools=[])
             turns.append(turn)
+            by_id[turn["turn_id"]] = turn
         if kind in ("task_complete", "turn_aborted", "task_aborted") and turn:
             turn["ended_at"] = stamp.isoformat()
             turn = None
@@ -113,7 +134,7 @@ def read_thread(tid, parent, path, cutoff):
             raise ValueError(f"{tid} 计数器重置或口径不符，请检查日志。")
         previous = now
         turn["calls"].append(dict(timestamp=stamp.isoformat(), **delta))
-    turns = [t for t in turns if t["calls"]]
+    turns = [t for t in turns if t["calls"] or t["tools"]]
     for t in turns:
         t["usage"] = totals(t["calls"])
     return dict(thread_id=tid, parent_id=parent, turns=turns,
@@ -131,7 +152,8 @@ def collect(home, target, cutoff=None, active=None):
     threads = [t for t in threads if t["turns"]]
     if not threads:
         raise ValueError("截止时间前没有 Token 记录。可指定 --include-current。")
-    return dict(session_id=sid, cutoff=cutoff.isoformat(), threads=threads,
+    tools = [tool for thread in threads for turn in thread["turns"] for tool in turn["tools"]]
+    return dict(session_id=sid, cutoff=cutoff.isoformat(), threads=threads, tools=aggregate(tools),
                 usage=totals([t["usage"] for t in threads]))
 
 

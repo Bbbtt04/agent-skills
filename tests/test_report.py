@@ -60,6 +60,26 @@ class ReportTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             collect(self.home, "broken")
 
+    def test_tools_are_scoped_deduplicated_and_redacted(self):
+        call = {"type": "item_completed", "turn_id": "one", "thread_id": "demo",
+                "started_at_ms": 100, "completed_at_ms": 132,
+                "item": {"id": "call1", "type": "McpToolCall", "server": "demo-mcp",
+                         "tool": "lookup<test>", "arguments": "secret", "result": "secret"}}
+        self.log("demo", [{"type": "task_started", "turn_id": "one"}, usage(1),
+                          {"type": "task_complete"}, call, call, dict(call, thread_id="other"),
+                          {"type": "exec_command_end", "call_id": "cmd", "exit_code": 1,
+                           "command": "secret", "turn_id": "one"}])
+        data = collect(self.home, "demo")
+        tools = data["threads"][0]["turns"][0]["tools"]
+        self.assertEqual(len(tools), 2)
+        self.assertEqual(tools[0]["duration_ms"], 32)
+        self.assertEqual(tools[1]["status"], "failed")
+        self.assertEqual(data["tools"][0]["count"], 1)
+        self.assertNotIn("secret", json.dumps(data))
+        path = self.home/"tools.html"
+        save(data, path)
+        self.assertIn("lookup&lt;test&gt;", path.read_text(encoding="utf8"))
+
     def test_offline_html(self):
         path = self.home/"report.html"
         save(collect(self.home, "root"), path, {"one": "<script>bad()</script>"})
