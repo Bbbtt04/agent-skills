@@ -1,0 +1,4 @@
+interface:
+  display_name: "Codex 会话 Token 报告"
+  short_description: "按会话、子线程和模型调用统计 Token 用量并导出离线 HTML 报告"
+  default_prompt: "请用 $codex-token-report 按 SessionId 汇总当前会话的 Token 消耗，导出单文件离线 HTML 报告。"
