@@ -41,6 +41,20 @@ details{border-bottom:1px dashed #bbbfaf}
 .scroll{overflow:auto}table{width:100%;border-collapse:collapse;text-align:right;white-space:nowrap}
 th,td{padding:5px 8px;border-bottom:1px solid #d4dfd5}
 footer{margin-top:30px;font-size:12px;line-height:1.9}
+.sources{padding-bottom:22px;border-bottom:1px solid;margin-bottom:22px}
+.sources h2{width:fit-content;margin:20px 0 8px;transform:rotate(-1deg)}
+.sources table{margin:10px 0;font-size:14px}
+.sources th,.sources td{padding:8px 6px}
+.sources th{font-size:12px;color:var(--muted);background:#f1f2e9}
+.sources :is(th,td):first-child{text-align:left;min-width:140px}
+.sources a,.fold{color:var(--green);font-weight:bold;text-underline-offset:3px}
+.fold{font-size:inherit;border:0;padding:2px 0;box-shadow:none}
+.fold:before{content:"＋";margin-right:5px}
+.fold[aria-expanded=true]:before{content:"− "}
+.sources .subrows{background:#f2f5ed;font-size:13px}
+.sources .subtotal{background:#f7edd1;font-weight:bold}
+.sources .subrows td:first-child{padding-left:20px;white-space:normal;overflow-wrap:anywhere;max-width:255px}
+.sources .subrows td{border-bottom:1px dashed #cdd9cb}
 .overview{border-bottom:1px solid;padding-bottom:18px;margin-bottom:22px}
 .overview .line{margin-bottom:12px;min-height:38px}
 .group{display:grid;grid-template-columns:88px 1fr;align-items:center;margin:12px 0}
@@ -54,6 +68,14 @@ footer{margin-top:30px;font-size:12px;line-height:1.9}
 .events :is(td,th):nth-child(-n+3){text-align:left}
 h3{font-size:14px;margin:18px 0 6px}
 @media(max-width:800px){
+.sources table{font-size:12px;min-width:600px}
+.sources :is(th,td):first-child{position:sticky;left:0;background:var(--paper);min-width:118px;max-width:135px}
+.sources table tr{display:grid;grid-template-columns:120px 84px 98px 84px 92px 95px 72px}
+.sources tr :nth-child(6){grid-column:2;grid-row:1}
+.sources tr :nth-child(7){grid-column:3;grid-row:1}
+.sources td[colspan]{grid-column:2/4;grid-row:1}
+.sources tr :nth-child(2){grid-column:4;grid-row:1}
+.sources .subrows td:first-child{max-width:120px;padding-left:4px}
 .tags{margin:3px 0 0;grid-row:3}
 .group{display:block}.group>div{margin-top:5px}
 .group .filter{font-size:12px}
@@ -67,7 +89,8 @@ h1{font-size:clamp(19px,5.6vw,32px)}.total{font-size:clamp(26px,8vw,44px)}
 }
 @media print{
 body,main{background:white;margin:0;padding:0;border:none;box-shadow:none}
-button:not(.filter){display:none}.filter{box-shadow:none}.hero,summary,header,.line,tr{break-inside:avoid}
+button:not(.filter):not(.fold){display:none}.filter{box-shadow:none}.hero,summary,header,.line,tr{break-inside:avoid}
+.sources table tr{display:table-row}.sources table{font-size:9pt;min-width:0}.fold:before{display:none}
 .scroll{overflow:visible}table{font-size:9pt}th,td{padding:3px}
 *{print-color-adjust:exact}
 }

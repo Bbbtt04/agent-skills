@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from tool_events import aggregate, tool_event
+from attribution import associate, breakdown, skill_names
 
 FIELDS = ("input_tokens", "cached_input_tokens", "output_tokens",
           "reasoning_output_tokens", "total_tokens")
@@ -65,6 +66,8 @@ def events(path):
                 raise ValueError(f"{path.name} 第 {number} 行损坏。") from None
             if event.get("type") == "event_msg":
                 yield parse_time(event["timestamp"]), event["payload"]
+            elif event.get("type") == "token_usage_record":
+                yield parse_time(event["timestamp"]), dict(event["payload"], type="usage_record")
 
 
 def active_start(path):
@@ -89,12 +92,17 @@ def read_thread(tid, parent, path, cutoff):
     turns = []
     by_id = {}
     seen_tools = set()
+    responses = {}
     previous = dict.fromkeys(FIELDS, 0)
     turn = None
     for stamp, event in events(path):
         if stamp >= cutoff or event.get("thread_id") not in (None, tid):
             continue
         kind = event.get("type")
+        if kind == "usage_record":
+            count = (event.get("thread_token_usage") or {}).get("total_tokens")
+            responses[(event.get("turn_id"), count)] = (stamp, event.get("usage") or {})
+            continue
         tool = tool_event(event, stamp)
         if tool:
             key = event.get("item", {}).get("id") or event.get("call_id")
@@ -109,6 +117,9 @@ def read_thread(tid, parent, path, cutoff):
                 turns.append(target)
                 by_id[target["turn_id"]] = target
                 turn = target
+            skills = skill_names(event)
+            if skills:
+                tool["skills"] = skills
             target["tools"].append(tool)
             continue
         if kind == "task_started" or (turn is None and kind == "token_count"):
@@ -133,10 +144,15 @@ def read_thread(tid, parent, path, cutoff):
                 or delta["total_tokens"] != delta["input_tokens"] + delta["output_tokens"]):
             raise ValueError(f"{tid} 计数器重置或口径不符，请检查日志。")
         previous = now
-        turn["calls"].append(dict(timestamp=stamp.isoformat(), **delta))
+        call = dict(timestamp=stamp.isoformat(), **delta)
+        record = responses.get((turn["turn_id"], now["total_tokens"]))
+        if record and all(record[1].get(k, 0) == delta[k] for k in FIELDS):
+            call["response_at"] = record[0].isoformat()
+        turn["calls"].append(call)
     turns = [t for t in turns if t["calls"] or t["tools"]]
     for t in turns:
         t["usage"] = totals(t["calls"])
+        associate(t)
     return dict(thread_id=tid, parent_id=parent, turns=turns,
                 usage=totals([t["usage"] for t in turns]))
 
@@ -153,7 +169,10 @@ def collect(home, target, cutoff=None, active=None):
     if not threads:
         raise ValueError("截止时间前没有 Token 记录。可指定 --include-current。")
     tools = [tool for thread in threads for turn in thread["turns"] for tool in turn["tools"]]
+    children = [t for t in threads if t["thread_id"] != sid and t["parent_id"]]
     return dict(session_id=sid, cutoff=cutoff.isoformat(), threads=threads, tools=aggregate(tools),
+                child_usage=totals([t["usage"] for t in children]),
+                related_usage=breakdown(threads, totals),
                 usage=totals([t["usage"] for t in threads]))
 
 
@@ -191,7 +210,7 @@ def main():
                 raise ValueError("标签文件应为 TurnId 到字符串的映射。")
             save(data, args.output, labels)
         print(json.dumps({k: v for k, v in data.items() if k != "threads"} |
-                         {"thread_count": len(data["threads"])}, indent=2))
+                         {"thread_count": len(data["threads"])}, indent=2, ensure_ascii=False))
     except FileExistsError:
         parser.error("输出文件已存在，请使用新文件名。")
     except (OSError, ValueError, KeyError) as err:

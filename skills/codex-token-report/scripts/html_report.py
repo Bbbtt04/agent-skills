@@ -18,6 +18,58 @@ def tool_key(t):
     return t["category"], t["server"], t["name"]
 
 
+def sources(report):
+    total = report["usage"]["total_tokens"]
+
+    def cells(usage):
+        if usage is None:
+            return '<td colspan="5">无可匹配记录</td>'
+        return (f'<td>{usage["cached_input_tokens"]:,}</td>'
+                f'<td>{usage["uncached_input_tokens"]:,}</td><td>{usage["output_tokens"]:,}</td>'
+                f'<td><strong>{usage["total_tokens"]:,}</strong></td>'
+                f'<td>{pct(usage["total_tokens"], total)}</td>')
+
+    def heading(label, count):
+        return (f'<thead><tr><th>{label}</th><th>{count}</th><th>缓存输入</th>'
+                '<th>未缓存输入</th><th>输出</th><th>总 Token</th><th>占会话</th></tr></thead>')
+
+    agents = []
+    for j, thread in enumerate(report["threads"]):
+        root = thread["thread_id"] == report["session_id"]
+        number = j if report["threads"][0]["thread_id"] == report["session_id"] else j + 1
+        label = "主线程" if root else f"子线程 {number}"
+        calls = sum(len(turn["calls"]) for turn in thread["turns"])
+        agents.append(f'<tr><td><a href="#thread-{j}">{label}</a></td>'
+                      f'<td>{calls}</td>{cells(thread["usage"])}</tr>')
+    children = [t for t in report["threads"] if t["parent_id"] and t["thread_id"] != report["session_id"]]
+    if children:
+        count = sum(len(turn["calls"]) for thread in children for turn in thread["turns"])
+        agents.append(f'<tr class="subtotal"><td>子 Agent 小计</td><td>{count}</td>'
+                      f'{cells(report["child_usage"])}</tr>')
+    groups = []
+    for index, group in enumerate(report["related_usage"]):
+        label = {"Skill": "Skill 文档读取", "Agent 协作": "Agent 调度"}.get(group["category"], group["category"])
+        children = []
+        for item in group["items"]:
+            server = escape(item["server"]) + " / " if item["server"] else ""
+            children.append(f'<tr><td>{server}{escape(item["name"])}</td>'
+                            f'<td>{item["matched"]}/{item["events"]}</td>{cells(item["usage"])}</tr>')
+        if children:
+            label = (f'<button class="fold" aria-expanded="false" aria-controls="rows-{index}">'
+                     f'{label}</button>')
+        groups.append(f'<tbody><tr><td>{label}</td><td>{group["matched"]}/{group["events"]}</td>'
+                      f'{cells(group["usage"])}</tr></tbody>'
+                      f'<tbody class="subrows" id="rows-{index}" hidden>{"".join(children)}</tbody>')
+    return f"""<div class="sources">
+    <h2>Agent 线程用量</h2><small>各线程独立计量。点击线程名查看轮次。</small>
+    <div class="scroll"><table>{heading('执行线程','模型调用')}<tbody>{''.join(agents)}</tbody></table></div>
+    <h2>工具与 Skill 关联用量</h2>
+    <small>统计操作完成后同轮下一次模型调用的全部用量，含历史上下文。多项操作可关联同一次调用，类内去重，各行不可相加。</small>
+    <div class="scroll"><table>{heading('来源','匹配 / 记录')}{''.join(groups)}</table></div>
+    <small>点击来源展开明细。Skill 按显式读取 SKILL.md 识别，可能包含查阅文档。Agent 调度指启动和联系子线程后的模型用量。</small>
+    </div>"""
+
+
 def overview(tools, keys):
     if not tools:
         return '<p>这段日志没有可识别的工具完成记录。</p>'
@@ -49,10 +101,13 @@ def timeline(tools, keys):
         name = escape(t["name"])
         if t["server"]:
             name = escape(t["server"]) + " / " + name
+        if t.get("skills"):
+            name += " · Skill 文档 " + escape(", ".join(t["skills"]))
+        linked = t.get("next_call", "—")
         rows.append(f"""<tr data-tool="{keys[tool_key(t)]}"><td>{stamp(t['timestamp'])}</td>
-        <td>{t['category']}</td><td>{name}</td><td>{status}</td><td>{elapsed}</td></tr>""")
+        <td>{t['category']}</td><td>{name}</td><td>{status}</td><td>{elapsed}</td><td>{linked}</td></tr>""")
     return f"""<h3>工具记录</h3><div class="scroll"><table class="events"><thead>
-    <tr><th>记录时间</th><th>类别</th><th>工具 / 操作</th><th>状态</th><th>耗时</th></tr></thead>
+    <tr><th>记录时间</th><th>类别</th><th>工具 / 操作</th><th>状态</th><th>耗时</th><th>关联模型序号</th></tr></thead>
     <tbody>{''.join(rows)}</tbody></table></div>"""
 
 
@@ -105,7 +160,7 @@ def render(report, labels):
                           for i, t in enumerate(thread["turns"], 1))
         parent = thread["parent_id"]
         parent_text = f"　父线程 {escape(parent)}" if parent else ""
-        sections.append(f"""<section><div class="line"><h2>{name}</h2>
+        sections.append(f"""<section id="thread-{j}"><div class="line"><h2>{name}</h2>
         <span>{len(thread['turns'])} 轮　<strong>{amount:,}</strong>　{pct(amount,total)}</span></div>
         <code>ThreadId {escape(tid)}{parent_text}</code>
         <div class="columns"><span>对话轮次</span><span>相对最高用量</span><span>Token</span><span>占会话</span></div>
@@ -138,6 +193,7 @@ def render(report, labels):
     <ellipse cx="80" cy="80" rx="74" ry="73" transform="rotate(-23 80 80)" fill="none" stroke="#263f3c" stroke-width="1.6"/>
     <path d="M31 24 Q75 -14 131 26 M11 104 Q24 147 69 153" fill="none" stroke="#263f3c"/></svg>
     <div><strong>{rate}</strong><small>输入命中率</small></div></div><div><small>用量构成　占总量比例</small><ul>{legend}</ul></div></div>
+    {sources(report)}
     {overview(report["tools"], keys)}
     <div class="line tools"><span>按轮次查看用量</span><button id="toggle">全部展开</button></div>
     {''.join(sections)}
@@ -172,5 +228,15 @@ def render(report, labels):
     }}
     filters.forEach(b => b.onclick = () => filter(b.getAttribute('aria-pressed') === 'true' ? null : b.dataset.key));
     if (clear) clear.onclick = () => filter(null);
+    document.querySelectorAll('.fold').forEach(button => {{
+      button.onclick = () => {{
+        const rows = document.getElementById(button.getAttribute('aria-controls'));
+        rows.hidden = !rows.hidden;
+        button.setAttribute('aria-expanded', String(!rows.hidden));
+      }};
+    }});
+    document.querySelectorAll('.sources a').forEach(a => a.onclick = () => {{
+      if (clear && !clear.hidden) filter(null);
+    }});
     document.getElementById('print').onclick = () => window.print();
     </script></html>"""
